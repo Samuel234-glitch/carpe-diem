@@ -13,17 +13,26 @@ import {
 } from 'lucide-react';
 import type { Service } from '../lib/supabase';
 
+const LA_RIOJA_TZ = 'America/Argentina/La_Rioja';
+const AR_OFFSET = '-03:00';
+
 interface BookingFlowProps {
   services: Service[];
   selectedServiceId: string;
   onSelectService: (serviceId: string) => void;
 }
 
-function getTodayLocalISO() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+function getTodayInLaRiojaISO() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: LA_RIOJA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${y}-${m}-${d}`;
 }
 
@@ -53,7 +62,7 @@ export function BookingFlow({
   } | null>(null);
 
   useEffect(() => {
-    const today = getTodayLocalISO();
+    const today = getTodayInLaRiojaISO();
     setTodayStr(today);
     setDateStr(today);
   }, []);
@@ -65,8 +74,12 @@ export function BookingFlow({
 
   const isSunday = useMemo(() => {
     if (!dateStr) return false;
-    const d = new Date(`${dateStr}T12:00:00`);
-    return d.getDay() === 0;
+    const d = new Date(`${dateStr}T12:00:00${AR_OFFSET}`);
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: LA_RIOJA_TZ,
+      weekday: 'short',
+    }).format(d);
+    return weekday === 'Sun';
   }, [dateStr]);
 
   // Consultar horarios disponibles cuando cambia servicio o fecha
@@ -127,15 +140,15 @@ export function BookingFlow({
 
     setSubmitting(true);
     try {
-      // Construimos timestamp local con zona horaria del navegador
-      const localDateTime = new Date(`${dateStr}T${selectedTime}:00`);
+      // Enviamos el horario exacto con zona horaria de La Rioja (-03:00)
+      const startTimeAR = `${dateStr}T${selectedTime}:00${AR_OFFSET}`;
 
       const res = await fetch('/api/appointments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serviceId: selectedServiceId,
-          startTime: localDateTime.toISOString(),
+          startTime: startTimeAR,
           clientName,
           clientPhone,
           clientEmail,

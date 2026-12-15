@@ -2,10 +2,39 @@ import { NextResponse } from "next/server";
 import { getServiceSupabase } from "@/src/lib/supabase";
 import { sendBookingConfirmation } from "@/src/lib/notifications";
 
+const LA_RIOJA_TZ = "America/Argentina/La_Rioja";
+
 const SHIFTS = [
     { startMin: 9 * 60 + 30, endMin: 13 * 60 },
     { startMin: 17 * 60 + 30, endMin: 22 * 60 },
 ];
+
+function getLaRiojaDateParts(date: Date) {
+    const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: LA_RIOJA_TZ,
+        weekday: "short",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+    }).formatToParts(date);
+
+    const weekday = parts.find((p) => p.type === "weekday")?.value ?? "";
+    const year = parts.find((p) => p.type === "year")?.value ?? "";
+    const month = parts.find((p) => p.type === "month")?.value ?? "";
+    const day = parts.find((p) => p.type === "day")?.value ?? "";
+    const rawHour = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+
+    return {
+        isSunday: weekday === "Sun",
+        dateKey: `${year}-${month}-${day}`,
+        minutes: hour * 60 + minute,
+    };
+}
 
 export async function POST(request: Request) {
     try {
@@ -39,20 +68,25 @@ export async function POST(request: Request) {
 
         const endDate = new Date(startDate.getTime() + service.duration_minutes * 60 * 1000);
 
-        const dayOfWeek = startDate.getDay();
-        if (dayOfWeek === 0) {
+        const startAR = getLaRiojaDateParts(startDate);
+        const endAR = getLaRiojaDateParts(endDate);
+
+        if (startAR.isSunday || endAR.isSunday) {
             return NextResponse.json(
                 { error: 'Carpe Diem no atiende los domingos.' },
                 { status: 400 }
             );
         }
 
-        const startMinutes = startDate.getHours() * 60 + startDate.getMinutes();
-        const endMinutes = endDate.getHours() * 60 + endDate.getMinutes();
-
-        const fitsInShift = SHIFTS.some(
-            (shift) => startMinutes >= shift.startMin && endMinutes <= shift.endMin
-        );
+        // Asegura que el servicio empiece y termine el mismo día en La Rioja
+        const fitsInShift =
+            startAR.dateKey === endAR.dateKey &&
+            SHIFTS.some(
+                (shift) =>
+                    startAR.minutes >= shift.startMin &&
+                    endAR.minutes <= shift.endMin &&
+                    endAR.minutes > startAR.minutes
+            );
 
         if (!fitsInShift) {
             return NextResponse.json(
@@ -75,7 +109,6 @@ export async function POST(request: Request) {
             })
             .select()
             .single();
-
 
         if (insertError) {
             if (insertError.code === '23P01') {

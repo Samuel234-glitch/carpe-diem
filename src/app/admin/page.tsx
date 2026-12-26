@@ -12,12 +12,15 @@ import {
     Phone,
     RefreshCw,
     Scissors,
+    Search,
     Trash2,
     X,
     ArrowLeft,
 } from 'lucide-react';
 
 const LA_RIOJA_TZ = 'America/Argentina/La_Rioja';
+
+type StatusFilter = 'all' | 'confirmed' | 'completed' | 'cancelled';
 
 interface AdminAppointment {
     id: string;
@@ -57,6 +60,9 @@ export default function AdminPage() {
     const [todayStr, setTodayStr] = useState<string>('');
     const [selectedDate, setSelectedDate] = useState<string>('');
     const [showAllDates, setShowAllDates] = useState(false);
+    const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+    const [searchQuery, setSearchQuery] = useState('');
+
     const [appointments, setAppoinments] = useState<AdminAppointment[]>([]);
     const [loading, setLoading] = useState(false);
     const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -202,17 +208,48 @@ export default function AdminPage() {
     };
 
     const stats = useMemo(() => {
+        const confirmed = appointments.filter((a) => a.status === 'confirmed').length;
+        const completedList = appointments.filter((a) => a.status === 'completed');
+        const cancelled = appointments.filter((a) => a.status === 'cancelled').length;
         const active = appointments.filter((a) => a.status !== 'cancelled');
-        const totalAmount = active.reduce(
+
+        const collectedAmount = completedList.reduce(
             (acc, a) => acc + Number(a.services?.price || 0),
             0
         );
+        const estimatedAmount = active.reduce(
+            (acc, a) => acc + Number(a.services?.price || 0),
+            0
+        );
+
         return {
-            confirmed: appointments.filter((a) => a.status === 'confirmed').length,
-            completed: appointments.filter((a) => a.status === 'completed').length,
-            totalAmount,
+            all: appointments.length,
+            confirmed,
+            completed: completedList.length,
+            cancelled,
+            collectedAmount,
+            estimatedAmount,
         };
     }, [appointments]);
+
+    const filteredAppointments = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const qDigits = searchQuery.replace(/\D/g, '');
+
+        return appointments.filter((appt) => {
+            if (statusFilter !== 'all' && appt.status !== statusFilter) {
+                return false;
+            }
+            if (!q) return true;
+
+            const matchName = appt.client_name.toLowerCase().includes(q);
+            const matchService = (appt.services?.name || '').toLowerCase().includes(q);
+            const apptDigits = appt.client_phone.replace(/\D/g, '');
+            const matchPhone = qDigits.length > 0 && apptDigits.includes(qDigits);
+
+            return matchName || matchService || matchPhone;
+        });
+    }, [appointments, statusFilter, searchQuery]);
 
     if (!savedPassword) {
         return (
@@ -297,6 +334,13 @@ export default function AdminPage() {
               month: '2-digit',
           })
         : '';
+
+    const tabs: { key: StatusFilter; label: string; count: number }[] = [
+        { key: 'all', label: 'Todos', count: stats.all },
+        { key: 'confirmed', label: 'Pendientes', count: stats.confirmed },
+        { key: 'completed', label: 'Realizados', count: stats.completed },
+        { key: 'cancelled', label: 'Cancelados', count: stats.cancelled },
+    ];
 
     return (
         <div className='min-h-screen bg-neutral-50 text-neutral-950'>
@@ -407,7 +451,7 @@ export default function AdminPage() {
                     </div>
                 )}
 
-                <div className='mt-6 grid grid-cols-3 gap-4'>
+                <div className='mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4'>
                     <div className='border border-neutral-200 bg-white p-4'>
                         <p className='text-[11px] font-medium tracking-wider text-neutral-500 uppercase'>
                             Pendientes
@@ -422,25 +466,73 @@ export default function AdminPage() {
                     </div>
                     <div className='border border-neutral-200 bg-white p-4'>
                         <p className='text-[11px] font-medium tracking-wider text-neutral-500 uppercase'>
-                            Estimado
+                            Cobrado (Realizados)
                         </p>
                         <p className='mt-1 text-2xl font-semibold'>
-                            ${stats.totalAmount.toLocaleString('es-AR')}
+                            ${stats.collectedAmount.toLocaleString('es-AR')}
+                        </p>
+                    </div>
+                    <div className='border border-neutral-200 bg-white p-4'>
+                        <p className='text-[11px] font-medium tracking-wider text-neutral-500 uppercase'>
+                            Estimado (Activos)
+                        </p>
+                        <p className='mt-1 text-2xl font-semibold'>
+                            ${stats.estimatedAmount.toLocaleString('es-AR')}
                         </p>
                     </div>
                 </div>
 
-                <div className='mt-6 space-y-3'>
+                <div className='mt-6 flex flex-col justify-between gap-3 sm:flex-row sm:items-center'>
+                    <div className='flex flex-wrap gap-2'>
+                        {tabs.map((tab) => (
+                            <button
+                              key={tab.key}
+                              type="button"
+                              onClick={() => setStatusFilter(tab.key)}
+                              className={`border px-3.5 py-2 text-xs font-semibold uppercase transition ${
+                                statusFilter === tab.key
+                                  ? 'border-black bg-black text-white'
+                                  : 'border-neutral-300 bg-white text-neutral-700 hover:border-black'
+                              }`}
+                            >
+                                {tab.label} ({tab.count})
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className='relative w-full sm:w-72'>
+                        <Search className='pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-neutral-400' />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder='Buscar cliente o teléfono...'
+                          className='w-full border border-neutral-300 bg-white py-2 pr-8 pl-9 text-sm focus:border-black focus:outline-none'
+                        />
+                        {searchQuery && (
+                            <button
+                              type="button"
+                              aria-label='Limpiar búsqueda'
+                              onClick={() => setSearchQuery('')}
+                              className='absolute top-2.5 right-2.5 text-neutral-400 hover:text-black'
+                            >
+                                <X className='h-4 w-4' />
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                <div className='mt-5 space-y-3'>
                     {loading ? (
                         <div className='border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500'>
                             Cargando agenda...
                         </div>
-                    ) : appointments.length === 0 ? (
+                    ) : filteredAppointments.length === 0 ? (
                         <div className='border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500'>
-                            No hay turnos registrados para este filtro.
+                            No hay turnos que coincidan con este filtro.
                         </div>
                     ) : (
-                        appointments.map((appt) => {
+                        filteredAppointments.map((appt) => {
                             const start = new Date(appt.start_time);
                             const end = new Date(appt.end_time);
                             const timeRange = `${start.toLocaleTimeString('es-AR', {

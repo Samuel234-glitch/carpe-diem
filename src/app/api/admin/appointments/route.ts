@@ -29,6 +29,7 @@ export async function GET(request: Request) {
             start_time,
             end_time,
             status,
+            reminder_sent,
             notes,
             created_at,
             services (

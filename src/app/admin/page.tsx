@@ -30,6 +30,7 @@ interface AdminAppointment {
     start_time: string;
     end_time: string;
     status: 'confirmed' | 'cancelled' | 'completed';
+    reminder_sent?: boolean | null;
     notes: string | null;
     services: {
         name: string;
@@ -595,6 +596,19 @@ export default function AdminPage() {
                                                     ? 'Realizado'
                                                     : 'Cancelado'}
                                             </span>
+                                            {appt.status === 'confirmed' && (
+                                                <span
+                                                  className={`px-2 py-0.5 text-[11px] font-medium uppercase ${
+                                                    appt.reminder_sent
+                                                      ? 'border border-neutral-900 bg-neutral-900 text-white'
+                                                      : 'border border-neutral-300 bg-white text-neutral-600'
+                                                  }`}
+                                                >
+                                                    {appt.reminder_sent
+                                                      ? 'Recordatorio enviado'
+                                                      : 'Recordatorio pendiente'}
+                                                </span>
+                                            )}
                                         </div>
 
                                         <p className='text-base font-semibold text-neutral-950'>

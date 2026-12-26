@@ -12,9 +12,12 @@ import {
     Phone,
     RefreshCw,
     Scissors,
+    Trash2,
     X,
     ArrowLeft,
 } from 'lucide-react';
+
+const LA_RIOJA_TZ = 'America/Argentina/La_Rioja';
 
 interface AdminAppointment {
     id: string;
@@ -33,10 +36,16 @@ interface AdminAppointment {
 }
 
 function getTodayLocalISO() {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: LA_RIOJA_TZ,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).formatToParts(new Date());
+
+    const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+    const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+    const d = parts.find((p) => p.type === 'day')?.value ?? '01';
     return `${y}-${m}-${d}`;
 }
 
@@ -51,6 +60,8 @@ export default function AdminPage() {
     const [appointments, setAppoinments] = useState<AdminAppointment[]>([]);
     const [loading, setLoading] = useState(false);
     const [updatingId, setUpdatingId] = useState<string | null>(null);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
+    const [actionError, setActionError] = useState<string | null>(null);
 
     useEffect(() => {
         const today = getTodayLocalISO();
@@ -67,6 +78,7 @@ export default function AdminPage() {
         async (pwd: string, dateVal: string, allDates: boolean) => {
             setLoading(true);
             setAuthError(null);
+            setActionError(null);
             try {
                 const url = allDates
                   ? '/api/admin/appointments'
@@ -119,6 +131,7 @@ export default function AdminPage() {
     ) => {
         if (!savedPassword) return;
         setUpdatingId(id);
+        setActionError(null);
         try {
             const res = await fetch('/api/admin/appointments', {
                 method: 'PATCH',
@@ -129,22 +142,61 @@ export default function AdminPage() {
                 body: JSON.stringify({ id, status: newStatus }),
             });
 
-            if (res.ok) {
-                setAppoinments((prev) =>
-                  prev.map((a) => (a.id === id ? { ...a, status: newStatus }: a))
-                );
+            const data = await res.json();
+            if (!res.ok) {
+                setActionError(data.error || 'No se pudo actualizar el turno.');
+                return;
             }
+
+            setAppoinments((prev) =>
+              prev.map((a) => (a.id === id ? { ...a, status: newStatus } : a))
+            );
+        } catch {
+            setActionError('Error de conexión al actualizar el turno.');
         } finally {
             setUpdatingId(null);
         }
     };
 
+    const handleDelete = async (id: string, clientName: string) => {
+        if (!savedPassword) return;
+        const confirmed = window.confirm(
+            `¿Eliminar el turno de ${clientName}? Esta acción no se puede deshacer.`
+        );
+        if (!confirmed) return;
+
+        setDeletingId(id);
+        setActionError(null);
+        try {
+            const res = await fetch('/api/admin/appointments', {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-admin-password': savedPassword,
+                },
+                body: JSON.stringify({ id }),
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+                setActionError(data.error || 'No se pudo eliminar el turno.');
+                return;
+            }
+
+            setAppoinments((prev) => prev.filter((a) => a.id !== id));
+        } catch {
+            setActionError('Error de conexión al eliminar el turno.');
+        } finally {
+            setDeletingId(null);
+        }
+    };
 
     const handleLogout = () => {
         sessionStorage.removeItem('cd_admin_pass');
         setSavedPassword(null);
         setPassword('');
         setAppoinments([]);
+        setActionError(null);
     };
 
     const stats = useMemo(() => {
@@ -180,14 +232,15 @@ export default function AdminPage() {
                         Acceso exclusivo de administración
                     </p>
 
-                    <form action="" onSubmit={handleLogin} className='mt-6 space-y-4'>
+                    <form onSubmit={handleLogin} className='mt-6 space-y-4'>
                         <div>
-                            <label htmlFor="" className='mb-1.5 block text-xs tracking-wider text-neutral-400 uppercase'>
+                            <label className='mb-1.5 block text-xs tracking-wider text-neutral-400 uppercase'>
                                 Contraseña
                             </label>
                             <div className='relative'>
                                 <Lock className='pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-neutral-500' />
-                                <input type="password"
+                                <input
+                                    type="password"
                                     required
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
@@ -329,6 +382,12 @@ export default function AdminPage() {
                     </button>
                 </div>
 
+                {actionError && (
+                    <div className='mt-4 border border-black bg-neutral-100 px-4 py-3 text-xs font-medium text-neutral-950'>
+                        {actionError}
+                    </div>
+                )}
+
                 <div className='mt-6 grid grid-cols-3 gap-4'>
                     <div className='border border-neutral-200 bg-white p-4'>
                         <p className='text-[11px] font-medium tracking-wider text-neutral-500 uppercase'>
@@ -357,24 +416,27 @@ export default function AdminPage() {
                         <div className='border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500'>
                             Cargando agenda...
                         </div>
-                    ): appointments.length === 0 ? (
+                    ) : appointments.length === 0 ? (
                         <div className='border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500'>
                             No hay turnos registrados para este filtro.
                         </div>
-                    ): (
+                    ) : (
                         appointments.map((appt) => {
                             const start = new Date(appt.start_time);
                             const end = new Date(appt.end_time);
                             const timeRange = `${start.toLocaleTimeString('es-AR', {
+                                timeZone: LA_RIOJA_TZ,
                                 hour: '2-digit',
                                 minute: '2-digit',
                                 hour12: false,
                             })} - ${end.toLocaleTimeString('es-AR', {
+                                timeZone: LA_RIOJA_TZ,
                                 hour: '2-digit',
                                 minute: '2-digit',
                                 hour12: false,
                             })} hs`;
                             const dateLabel = start.toLocaleDateString('es-AR', {
+                                timeZone: LA_RIOJA_TZ,
                                 weekday: 'short',
                                 day: '2-digit',
                                 month: '2-digit',
@@ -384,6 +446,8 @@ export default function AdminPage() {
                             const waPhone = cleanPhone.startsWith('54')
                               ? cleanPhone
                               : `549${cleanPhone}`;
+
+                            const isBusy = updatingId === appt.id || deletingId === appt.id;
 
                             return (
                                 <div
@@ -397,7 +461,7 @@ export default function AdminPage() {
                                     <div className='space-y-1.5'>
                                         <div className='flex flex-wrap items-center gap-2'>
                                             <span className='inline-flex items-center gap-1 bg-black px-2.5 py-1 text-xs font-semibold text-white'>
-                                            <Clock className='h-3 w-3' />
+                                                <Clock className='h-3 w-3' />
                                                 {timeRange}
                                             </span>
                                             {showAllDates && (
@@ -453,18 +517,18 @@ export default function AdminPage() {
                                     <div className='flex flex-wrap items-center gap-2'>
                                         {appt.status === 'confirmed' && (
                                             <>
-                                               <button
-                                                 type="button"
-                                                 disabled={updatingId === appt.id}
-                                                 onClick={() => handleStatusChange(appt.id, 'completed')}
-                                                 className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusy}
+                                                  onClick={() => handleStatusChange(appt.id, 'completed')}
+                                                  className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
                                                 >
                                                     <Check className='h-3.5 w-3.5' />
                                                     Realizado
                                                 </button>
                                                 <button
                                                   type="button"
-                                                  disabled={updatingId === appt.id}
+                                                  disabled={isBusy}
                                                   onClick={() => handleStatusChange(appt.id, 'cancelled')}
                                                   className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
                                                 >
@@ -476,13 +540,22 @@ export default function AdminPage() {
                                         {appt.status !== 'confirmed' && (
                                             <button
                                               type="button"
-                                              disabled={updatingId === appt.id}
+                                              disabled={isBusy}
                                               onClick={() => handleStatusChange(appt.id, 'confirmed')}
-                                              className='border border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 transition hover:border-black hover:text-black'
+                                              className='border border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 transition hover:border-black hover:text-black disabled:opacity-50'
                                             >
                                                 Reabrir Turno
                                             </button>
                                         )}
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleDelete(appt.id, appt.client_name)}
+                                          className='inline-flex items-center gap-1.5 border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-800 transition hover:border-black hover:bg-black hover:text-white disabled:opacity-50'
+                                        >
+                                            <Trash2 className='h-3.5 w-3.5' />
+                                            {deletingId === appt.id ? 'Eliminando...' : 'Eliminar'}
+                                        </button>
                                     </div>
                                 </div>
                             );

@@ -61,6 +61,7 @@ export default function AdminPage() {
     const [loading, setLoading] = useState(false);
     const [updatingId, setUpdatingId] = useState<string | null>(null);
     const [deletingId, setDeletingId] = useState<string | null>(null);
+    const [pendingDelete, setPendingDelete] = useState<AdminAppointment | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -158,14 +159,11 @@ export default function AdminPage() {
         }
     };
 
-    const handleDelete = async (id: string, clientName: string) => {
-        if (!savedPassword) return;
-        const confirmed = window.confirm(
-            `¿Eliminar el turno de ${clientName}? Esta acción no se puede deshacer.`
-        );
-        if (!confirmed) return;
+    const handleConfirmDelete = async () => {
+        if (!savedPassword || !pendingDelete) return;
+        const targetId = pendingDelete.id;
 
-        setDeletingId(id);
+        setDeletingId(targetId);
         setActionError(null);
         try {
             const res = await fetch('/api/admin/appointments', {
@@ -174,18 +172,21 @@ export default function AdminPage() {
                     'Content-Type': 'application/json',
                     'x-admin-password': savedPassword,
                 },
-                body: JSON.stringify({ id }),
+                body: JSON.stringify({ id: targetId }),
             });
 
             const data = await res.json();
             if (!res.ok) {
                 setActionError(data.error || 'No se pudo eliminar el turno.');
+                setPendingDelete(null);
                 return;
             }
 
-            setAppoinments((prev) => prev.filter((a) => a.id !== id));
+            setAppoinments((prev) => prev.filter((a) => a.id !== targetId));
+            setPendingDelete(null);
         } catch {
             setActionError('Error de conexión al eliminar el turno.');
+            setPendingDelete(null);
         } finally {
             setDeletingId(null);
         }
@@ -196,6 +197,7 @@ export default function AdminPage() {
         setSavedPassword(null);
         setPassword('');
         setAppoinments([]);
+        setPendingDelete(null);
         setActionError(null);
     };
 
@@ -278,6 +280,23 @@ export default function AdminPage() {
             </div>
         );
     }
+
+    const pendingStart = pendingDelete ? new Date(pendingDelete.start_time) : null;
+    const pendingTime = pendingStart
+        ? pendingStart.toLocaleTimeString('es-AR', {
+              timeZone: LA_RIOJA_TZ,
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+          })
+        : '';
+    const pendingDate = pendingStart
+        ? pendingStart.toLocaleDateString('es-AR', {
+              timeZone: LA_RIOJA_TZ,
+              day: '2-digit',
+              month: '2-digit',
+          })
+        : '';
 
     return (
         <div className='min-h-screen bg-neutral-50 text-neutral-950'>
@@ -550,7 +569,7 @@ export default function AdminPage() {
                                         <button
                                           type="button"
                                           disabled={isBusy}
-                                          onClick={() => handleDelete(appt.id, appt.client_name)}
+                                          onClick={() => setPendingDelete(appt)}
                                           className='inline-flex items-center gap-1.5 border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-800 transition hover:border-black hover:bg-black hover:text-white disabled:opacity-50'
                                         >
                                             <Trash2 className='h-3.5 w-3.5' />
@@ -563,6 +582,67 @@ export default function AdminPage() {
                     )}
                 </div>
             </main>
+
+            {pendingDelete && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="delete-modal-title"
+                    className='fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4'
+                >
+                    <div className='w-full max-w-sm border border-white/20 bg-neutral-950 p-7 text-white shadow-2xl'>
+                        <div className='mx-auto mb-4 relative h-14 w-14 overflow-hidden rounded-full border border-white/25 bg-black'>
+                            <Image
+                              src='/logo-carpe-diem.jpg'
+                              alt='Carpe Diem'
+                              fill
+                              className='object-cover'
+                            />
+                        </div>
+
+                        <p className='text-center text-[11px] font-semibold tracking-[0.25em] text-neutral-400 uppercase'>
+                            Carpe Diem
+                        </p>
+                        <h2
+                            id='delete-modal-title'
+                            className='mt-1.5 text-center text-base font-semibold tracking-wider uppercase'
+                        >
+                            ¿Eliminar este turno?
+                        </h2>
+                        <p className='mt-2 text-center text-xs text-neutral-300'>
+                            Se quitará de forma permanente de la agenda. Esta acción no se puede deshacer.
+                        </p>
+
+                        <div className='mt-5 border border-white/15 bg-black p-3.5 text-xs space-y-1'>
+                            <p className='font-semibold text-white'>
+                                {pendingDelete.client_name}
+                            </p>
+                            <p className='text-neutral-400'>
+                                {pendingDelete.services?.name || 'Servicio'} · {pendingDate} · {pendingTime} hs
+                            </p>
+                        </div>
+
+                        <div className='mt-6 flex gap-3'>
+                            <button
+                              type="button"
+                              disabled={deletingId === pendingDelete.id}
+                              onClick={() => setPendingDelete(null)}
+                              className='flex-1 border border-white/30 py-3 text-xs font-semibold tracking-[0.18em] text-white uppercase transition hover:border-white hover:bg-white/10 disabled:opacity-50'
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === pendingDelete.id}
+                              onClick={handleConfirmDelete}
+                              className='flex-1 bg-white py-3 text-xs font-semibold tracking-[0.18em] text-black uppercase transition hover:bg-neutral-200 disabled:opacity-50'
+                            >
+                                {deletingId === pendingDelete.id ? 'Eliminando...' : 'Sí, eliminar'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

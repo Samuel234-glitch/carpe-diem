@@ -55,7 +55,8 @@ function getTodayLocalISO() {
 
 export default function AdminPage() {
     const [password, setPassword] = useState('');
-    const [savedPassword, setSavedPassword] = useState<string | null>(null);
+    const [isAuthenticated, setIsAuthenticated] = useState(false);
+    const [checkingSession, setCheckingSession] = useState(true);
     const [authError, setAuthError] = useState<string | null>(null);
 
     const [todayStr, setTodayStr] = useState<string>('');
@@ -71,93 +72,119 @@ export default function AdminPage() {
     const [pendingDelete, setPendingDelete] = useState<AdminAppointment | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
 
-    useEffect(() => {
-        const today = getTodayLocalISO();
-        setTodayStr(today);
-        setSelectedDate(today);
-
-        const stored = sessionStorage.getItem('cd_admin_pass');
-        if (stored) {
-            setSavedPassword(stored);
-        }
-    }, []);
-
     const fetchAppointments = useCallback(
-        async (pwd: string, dateVal: string, allDates: boolean) => {
+        async (dateVal: string, allDates: boolean, silentAuthFail = false) => {
             setLoading(true);
-            setAuthError(null);
+            if (!silentAuthFail) setAuthError(null);
             setActionError(null);
             try {
                 const url = allDates
-                  ? '/api/admin/appointments'
-                  : `/api/admin/appointments?date=${encodeURIComponent(dateVal)}`;
+                    ? '/api/admin/appointments'
+                    : `/api/admin/appointments?date=${encodeURIComponent(dateVal)}`;
 
                 const res = await fetch(url, {
-                    headers: { 'x-admin-password': pwd },
+                    credentials: 'include',
                 });
 
                 const data = await res.json();
 
                 if (!res.ok) {
                     if (res.status === 401) {
-                        sessionStorage.removeItem('cd_admin_pass');
-                        setSavedPassword(null);
-                        setAuthError('Contraseña incorrecta.');
-                    } else {
-                        setAuthError(data.error || 'Error al cargar la agenda.');
+                        setIsAuthenticated(false);
+                        setAppoinments([]);
+                        if (!silentAuthFail) {
+                            setAuthError('Tu sesión expiró. Volvé a ingresar.');
+                        }
+                    } else if (!silentAuthFail) {
+                        setActionError(data.error || 'Error al cargar la agenda.');
                     }
                     return;
                 }
 
-                sessionStorage.setItem('cd_admin_pass', pwd);
-                setSavedPassword(pwd);
+                setIsAuthenticated(true);
                 setAppoinments(data.appointments || []);
             } catch {
-                setAuthError('Error de conexión con el servidor.');
+                if (!silentAuthFail) {
+                    setAuthError('Error de conexión con el servidor.');
+                }
             } finally {
                 setLoading(false);
+                setCheckingSession(false);
             }
         },
         []
     );
 
     useEffect(() => {
-        if (savedPassword && (showAllDates || selectedDate)) {
-            fetchAppointments(savedPassword, selectedDate, showAllDates);
-        }
-    }, [savedPassword, selectedDate, showAllDates, fetchAppointments]);
+        const today = getTodayLocalISO();
+        setTodayStr(today);
+        setSelectedDate(today);
+        fetchAppointments(today, false, true);
+    }, [fetchAppointments]);
 
-    const handleLogin = (e: React.FormEvent) => {
+    useEffect(() => {
+        if (isAuthenticated && (showAllDates || selectedDate)) {
+            fetchAppointments(selectedDate, showAllDates);
+        }
+    }, [isAuthenticated, selectedDate, showAllDates, fetchAppointments]);
+
+    const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!password.trim()) return;
-        fetchAppointments(password.trim(), selectedDate, showAllDates);
+
+        setLoading(true);
+        setAuthError(null);
+        try {
+            const res = await fetch('/api/admin/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ password: password.trim() }),
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+                setAuthError(data.error || 'Contraseña incorrecta.');
+                return;
+            }
+
+            setPassword('');
+            setIsAuthenticated(true);
+            await fetchAppointments(selectedDate || getTodayLocalISO(), showAllDates);
+        } catch {
+            setAuthError('Error de conexión con el servidor.');
+        } finally {
+            setLoading(false);
+        }
     };
 
     const handleStatusChange = async (
         id: string,
         newStatus: 'confirmed' | 'completed' | 'cancelled'
     ) => {
-        if (!savedPassword) return;
         setUpdatingId(id);
         setActionError(null);
         try {
             const res = await fetch('/api/admin/appointments', {
                 method: 'PATCH',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-admin-password': savedPassword,
-                },
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
                 body: JSON.stringify({ id, status: newStatus }),
             });
 
             const data = await res.json();
             if (!res.ok) {
-                setActionError(data.error || 'No se pudo actualizar el turno.');
+                if (res.status === 401) {
+                    setIsAuthenticated(false);
+                    setAuthError('Tu sesión expiró. Volvé a ingresar.');
+                } else {
+                    setActionError(data.error || 'No se pudo actualizar el turno.');
+                }
                 return;
             }
 
             setAppoinments((prev) =>
-              prev.map((a) => (a.id === id ? { ...a, status: newStatus } : a))
+                prev.map((a) => (a.id === id ? { ...a, status: newStatus } : a))
             );
         } catch {
             setActionError('Error de conexión al actualizar el turno.');
@@ -167,7 +194,7 @@ export default function AdminPage() {
     };
 
     const handleConfirmDelete = async () => {
-        if (!savedPassword || !pendingDelete) return;
+        if (!pendingDelete) return;
         const targetId = pendingDelete.id;
 
         setDeletingId(targetId);
@@ -175,17 +202,20 @@ export default function AdminPage() {
         try {
             const res = await fetch('/api/admin/appointments', {
                 method: 'DELETE',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-admin-password': savedPassword,
-                },
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
                 body: JSON.stringify({ id: targetId }),
             });
 
             const data = await res.json();
             if (!res.ok) {
-                setActionError(data.error || 'No se pudo eliminar el turno.');
                 setPendingDelete(null);
+                if (res.status === 401) {
+                    setIsAuthenticated(false);
+                    setAuthError('Tu sesión expiró. Volvé a ingresar.');
+                } else {
+                    setActionError(data.error || 'No se pudo eliminar el turno.');
+                }
                 return;
             }
 
@@ -199,13 +229,20 @@ export default function AdminPage() {
         }
     };
 
-    const handleLogout = () => {
-        sessionStorage.removeItem('cd_admin_pass');
-        setSavedPassword(null);
-        setPassword('');
-        setAppoinments([]);
-        setPendingDelete(null);
-        setActionError(null);
+    const handleLogout = async () => {
+        try {
+            await fetch('/api/admin/logout', {
+                method: 'POST',
+                credentials: 'include',
+            });
+        } finally {
+            setIsAuthenticated(false);
+            setPassword('');
+            setAppoinments([]);
+            setPendingDelete(null);
+            setActionError(null);
+            setAuthError(null);
+        }
     };
 
     const stats = useMemo(() => {
@@ -252,16 +289,24 @@ export default function AdminPage() {
         });
     }, [appointments, statusFilter, searchQuery]);
 
-    if (!savedPassword) {
+    if (checkingSession) {
+        return (
+            <div className='flex min-h-screen items-center justify-center bg-neutral-950 text-xs tracking-[0.2em] text-neutral-400 uppercase'>
+                Verificando sesión...
+            </div>
+        );
+    }
+
+    if (!isAuthenticated) {
         return (
             <div className='flex min-h-screen flex-col items-center justify-center bg-neutral-950 px-4 text-white'>
                 <div className='w-full max-w-sm border border-white/20 bg-black p-8'>
-                    <div className='mx-auto mb-5 relative h-16 w-16 overflow-hidden rounded-full border border-white/25'>
+                    <div className='relative mx-auto mb-5 h-16 w-16 overflow-hidden rounded-full border border-white/25'>
                         <Image
-                          src="/logo-carpe-diem.jpg"
-                          alt='Carpe Diem'
-                          fill
-                          className='object-cover'
+                            src="/logo-carpe-diem.jpg"
+                            alt='Carpe Diem'
+                            fill
+                            className='object-cover'
                         />
                     </div>
 
@@ -285,7 +330,7 @@ export default function AdminPage() {
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder='********'
-                                    className='w-full border border-white/25 bg-neutral-950 py-3 px-4 pl-10 text-sm text-white focus:border-white focus:outline-none'
+                                    className='w-full border border-white/25 bg-neutral-950 px-4 py-3 pl-10 text-sm text-white focus:border-white focus:outline-none'
                                 />
                             </div>
                         </div>
@@ -307,8 +352,8 @@ export default function AdminPage() {
 
                     <div className='mt-6 text-center'>
                         <Link
-                          href="/"
-                          className='inline-flex items-center gap-1.5 text-xs text-neutral-400 transition hover:text-white'
+                            href="/"
+                            className='inline-flex items-center gap-1.5 text-xs text-neutral-400 transition hover:text-white'
                         >
                             <ArrowLeft className='h-3.5 w-3.5' />
                             Volver a la web pública
@@ -350,10 +395,10 @@ export default function AdminPage() {
                     <div className='flex items-center gap-3'>
                         <div className='relative h-9 w-9 overflow-hidden rounded-full border border-white/25 bg-black'>
                             <Image
-                              src='/logo-carpe-diem.jpg'
-                              alt='Carpe Diem'
-                              fill
-                              className='object-cover'
+                                src='/logo-carpe-diem.jpg'
+                                alt='Carpe Diem'
+                                fill
+                                className='object-cover'
                             />
                         </div>
 
@@ -369,15 +414,15 @@ export default function AdminPage() {
 
                     <div className='flex items-center gap-3'>
                         <Link
-                          href="/"
-                          className='hidden border border-white/25 px-3 py-2 text-xs text-neutral-300 transition hover:border-white hover:text-white sm:inline-block'
+                            href="/"
+                            className='hidden border border-white/25 px-3 py-2 text-xs text-neutral-300 transition hover:border-white hover:text-white sm:inline-block'
                         >
                             Ver Web
                         </Link>
                         <button
-                          type="button"
-                          onClick={handleLogout}
-                          className='flex items-center gap-1.5 border border-white/25 px-3 py-2 text-xs text-neutral-300 transition hover:border-white hover:text-white'
+                            type="button"
+                            onClick={handleLogout}
+                            className='flex items-center gap-1.5 border border-white/25 px-3 py-2 text-xs text-neutral-300 transition hover:border-white hover:text-white'
                         >
                             <LogOut className='h-3.5 w-3.5' />
                             Salir
@@ -392,56 +437,54 @@ export default function AdminPage() {
                         <div className='relative'>
                             <Calendar className='pointer-events-none absolute top-3 left-3 h-4 w-4 text-neutral-500' />
                             <input
-                              type="date"
-                              value={selectedDate}
-                              disabled={showAllDates}
-                              onChange={(e) => {
-                                setShowAllDates(false);
-                                setSelectedDate(e.target.value);
-                              }}
-                              className='border border-neutral-300 py-2 pr-3 pl-9 text-sm disabled:opacity-40 focus:border-black focus:outline-none'
+                                type="date"
+                                value={selectedDate}
+                                disabled={showAllDates}
+                                onChange={(e) => {
+                                    setShowAllDates(false);
+                                    setSelectedDate(e.target.value);
+                                }}
+                                className='border border-neutral-300 py-2 pr-3 pl-9 text-sm focus:border-black focus:outline-none disabled:opacity-40'
                             />
                         </div>
 
                         <button
-                          type="button"
-                          onClick={() => {
-                            const target = todayStr || getTodayLocalISO();
-                            if (!todayStr) setTodayStr(target);
-                            setShowAllDates(false);
-                            setSelectedDate(target);
-                          }}
-                          className={`border px-3.5 py-2 text-xs font-medium uppercase transition ${
-                            !showAllDates && selectedDate === todayStr
-                              ? 'border-black bg-black text-white'
-                              : 'border-neutral-300 text-neutral-700 hover:border-black'
-                          }`}
+                            type="button"
+                            onClick={() => {
+                                const target = todayStr || getTodayLocalISO();
+                                if (!todayStr) setTodayStr(target);
+                                setShowAllDates(false);
+                                setSelectedDate(target);
+                            }}
+                            className={`border px-3.5 py-2 text-xs font-medium uppercase transition ${
+                                !showAllDates && selectedDate === todayStr
+                                    ? 'border-black bg-black text-white'
+                                    : 'border-neutral-300 text-neutral-700 hover:border-black'
+                            }`}
                         >
                             Hoy
                         </button>
 
                         <button
-                          type="button"
-                          onClick={() => setShowAllDates((prev) => !prev)}
-                          className={`border px-3.5 py-2 text-xs font-medium uppercase transition ${
-                            showAllDates
-                              ? 'border-black bg-black text-white'
-                              : 'border-neutral-300 text-neutral-700 hover:border-black'
-                          }`}
+                            type="button"
+                            onClick={() => setShowAllDates((prev) => !prev)}
+                            className={`border px-3.5 py-2 text-xs font-medium uppercase transition ${
+                                showAllDates
+                                    ? 'border-black bg-black text-white'
+                                    : 'border-neutral-300 text-neutral-700 hover:border-black'
+                            }`}
                         >
                             {showAllDates ? 'Mostrando todos' : 'Ver todos'}
                         </button>
                     </div>
 
                     <button
-                      type="button"
-                      onClick={() =>
-                        fetchAppointments(savedPassword, selectedDate, showAllDates)
-                      }
-                      disabled={loading}
-                      className='inline-flex items-center justify-center gap-2 border border-black px-4 py-2 text-xs font-semibold tracking-wider uppercase transition hover:bg-black hover:text-white'
+                        type="button"
+                        onClick={() => fetchAppointments(selectedDate, showAllDates)}
+                        disabled={loading}
+                        className='inline-flex items-center justify-center gap-2 border border-black px-4 py-2 text-xs font-semibold tracking-wider uppercase transition hover:bg-black hover:text-white'
                     >
-                        <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}/>
+                        <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                         Actualizar
                     </button>
                 </div>
@@ -487,14 +530,14 @@ export default function AdminPage() {
                     <div className='flex flex-wrap gap-2'>
                         {tabs.map((tab) => (
                             <button
-                              key={tab.key}
-                              type="button"
-                              onClick={() => setStatusFilter(tab.key)}
-                              className={`border px-3.5 py-2 text-xs font-semibold uppercase transition ${
-                                statusFilter === tab.key
-                                  ? 'border-black bg-black text-white'
-                                  : 'border-neutral-300 bg-white text-neutral-700 hover:border-black'
-                              }`}
+                                key={tab.key}
+                                type="button"
+                                onClick={() => setStatusFilter(tab.key)}
+                                className={`border px-3.5 py-2 text-xs font-semibold uppercase transition ${
+                                    statusFilter === tab.key
+                                        ? 'border-black bg-black text-white'
+                                        : 'border-neutral-300 bg-white text-neutral-700 hover:border-black'
+                                }`}
                             >
                                 {tab.label} ({tab.count})
                             </button>
@@ -504,18 +547,18 @@ export default function AdminPage() {
                     <div className='relative w-full sm:w-72'>
                         <Search className='pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-neutral-400' />
                         <input
-                          type="text"
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder='Buscar cliente o teléfono...'
-                          className='w-full border border-neutral-300 bg-white py-2 pr-8 pl-9 text-sm focus:border-black focus:outline-none'
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder='Buscar cliente o teléfono...'
+                            className='w-full border border-neutral-300 bg-white py-2 pr-8 pl-9 text-sm focus:border-black focus:outline-none'
                         />
                         {searchQuery && (
                             <button
-                              type="button"
-                              aria-label='Limpiar búsqueda'
-                              onClick={() => setSearchQuery('')}
-                              className='absolute top-2.5 right-2.5 text-neutral-400 hover:text-black'
+                                type="button"
+                                aria-label='Limpiar búsqueda'
+                                onClick={() => setSearchQuery('')}
+                                className='absolute top-2.5 right-2.5 text-neutral-400 hover:text-black'
                             >
                                 <X className='h-4 w-4' />
                             </button>
@@ -556,19 +599,19 @@ export default function AdminPage() {
 
                             const cleanPhone = appt.client_phone.replace(/\D/g, '');
                             const waPhone = cleanPhone.startsWith('54')
-                              ? cleanPhone
-                              : `549${cleanPhone}`;
+                                ? cleanPhone
+                                : `549${cleanPhone}`;
 
                             const isBusy = updatingId === appt.id || deletingId === appt.id;
 
                             return (
                                 <div
-                                  key={appt.id}
-                                  className={`flex flex-col justify-between gap-4 border bg-white p-5 md:flex-row md:items-center ${
-                                    appt.status === 'cancelled'
-                                      ? 'border-neutral-200 opacity-55'
-                                      : 'border-neutral-300'
-                                  }`}
+                                    key={appt.id}
+                                    className={`flex flex-col justify-between gap-4 border bg-white p-5 md:flex-row md:items-center ${
+                                        appt.status === 'cancelled'
+                                            ? 'border-neutral-200 opacity-55'
+                                            : 'border-neutral-300'
+                                    }`}
                                 >
                                     <div className='space-y-1.5'>
                                         <div className='flex flex-wrap items-center gap-2'>
@@ -577,36 +620,36 @@ export default function AdminPage() {
                                                 {timeRange}
                                             </span>
                                             {showAllDates && (
-                                                <span className='border border-neutral-300 px-2 py-0.5 text-xs capitalize text-neutral-700'>
+                                                <span className='border border-neutral-300 px-2 py-0.5 text-xs text-neutral-700 capitalize'>
                                                     {dateLabel}
                                                 </span>
                                             )}
                                             <span
-                                              className={`px-2 py-0.5 text-[11px] font-semibold uppercase ${
-                                                appt.status === 'confirmed'
-                                                  ? 'bg-neutral-100 text-neutral-900'
-                                                  : appt.status === 'completed'
-                                                    ? 'bg-neutral-900 text-white'
-                                                    : 'bg-neutral-200 text-neutral-600 line-through'
-                                              }`}
+                                                className={`px-2 py-0.5 text-[11px] font-semibold uppercase ${
+                                                    appt.status === 'confirmed'
+                                                        ? 'bg-neutral-100 text-neutral-900'
+                                                        : appt.status === 'completed'
+                                                          ? 'bg-neutral-900 text-white'
+                                                          : 'bg-neutral-200 text-neutral-600 line-through'
+                                                }`}
                                             >
                                                 {appt.status === 'confirmed'
-                                                  ? 'Confirmado'
-                                                  : appt.status === 'completed'
-                                                    ? 'Realizado'
-                                                    : 'Cancelado'}
+                                                    ? 'Confirmado'
+                                                    : appt.status === 'completed'
+                                                      ? 'Realizado'
+                                                      : 'Cancelado'}
                                             </span>
                                             {appt.status === 'confirmed' && (
                                                 <span
-                                                  className={`px-2 py-0.5 text-[11px] font-medium uppercase ${
-                                                    appt.reminder_sent
-                                                      ? 'border border-neutral-900 bg-neutral-900 text-white'
-                                                      : 'border border-neutral-300 bg-white text-neutral-600'
-                                                  }`}
+                                                    className={`px-2 py-0.5 text-[11px] font-medium uppercase ${
+                                                        appt.reminder_sent
+                                                            ? 'border border-neutral-900 bg-neutral-900 text-white'
+                                                            : 'border border-neutral-300 bg-white text-neutral-600'
+                                                    }`}
                                                 >
                                                     {appt.reminder_sent
-                                                      ? 'Recordatorio enviado'
-                                                      : 'Recordatorio pendiente'}
+                                                        ? 'Recordatorio enviado'
+                                                        : 'Recordatorio pendiente'}
                                                 </span>
                                             )}
                                         </div>
@@ -622,10 +665,10 @@ export default function AdminPage() {
                                                 {Number(appt.services?.price || 0).toLocaleString('es-AR')})
                                             </span>
                                             <a
-                                              href={`https://wa.me/${waPhone}`}
-                                              target='_blank'
-                                              rel='noopener noreferrer'
-                                              className='inline-flex items-center gap-1 underline hover:text-black'
+                                                href={`https://wa.me/${waPhone}`}
+                                                target='_blank'
+                                                rel='noopener noreferrer'
+                                                className='inline-flex items-center gap-1 underline hover:text-black'
                                             >
                                                 <Phone className='h-3.5 w-3.5' />
                                                 {appt.client_phone}
@@ -633,7 +676,7 @@ export default function AdminPage() {
                                         </div>
 
                                         {appt.notes && (
-                                            <p className='text-xs italic text-neutral-500'>
+                                            <p className='text-xs text-neutral-500 italic'>
                                                 Nota: “{appt.notes}”
                                             </p>
                                         )}
@@ -643,19 +686,19 @@ export default function AdminPage() {
                                         {appt.status === 'confirmed' && (
                                             <>
                                                 <button
-                                                  type="button"
-                                                  disabled={isBusy}
-                                                  onClick={() => handleStatusChange(appt.id, 'completed')}
-                                                  className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleStatusChange(appt.id, 'completed')}
+                                                    className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
                                                 >
                                                     <Check className='h-3.5 w-3.5' />
                                                     Realizado
                                                 </button>
                                                 <button
-                                                  type="button"
-                                                  disabled={isBusy}
-                                                  onClick={() => handleStatusChange(appt.id, 'cancelled')}
-                                                  className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleStatusChange(appt.id, 'cancelled')}
+                                                    className='inline-flex items-center gap-1.5 bg-black px-3.5 py-2 text-xs font-semibold text-white uppercase transition hover:bg-neutral-800 disabled:opacity-50'
                                                 >
                                                     <X className='h-3.5 w-3.5' />
                                                     Cancelar
@@ -664,19 +707,19 @@ export default function AdminPage() {
                                         )}
                                         {appt.status !== 'confirmed' && (
                                             <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => handleStatusChange(appt.id, 'confirmed')}
-                                              className='border border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 transition hover:border-black hover:text-black disabled:opacity-50'
+                                                type="button"
+                                                disabled={isBusy}
+                                                onClick={() => handleStatusChange(appt.id, 'confirmed')}
+                                                className='border border-neutral-300 px-3 py-1.5 text-xs text-neutral-600 transition hover:border-black hover:text-black disabled:opacity-50'
                                             >
                                                 Reabrir Turno
                                             </button>
                                         )}
                                         <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => setPendingDelete(appt)}
-                                          className='inline-flex items-center gap-1.5 border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-800 transition hover:border-black hover:bg-black hover:text-white disabled:opacity-50'
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => setPendingDelete(appt)}
+                                            className='inline-flex items-center gap-1.5 border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-800 transition hover:border-black hover:bg-black hover:text-white disabled:opacity-50'
                                         >
                                             <Trash2 className='h-3.5 w-3.5' />
                                             {deletingId === appt.id ? 'Eliminando...' : 'Eliminar'}
@@ -697,12 +740,12 @@ export default function AdminPage() {
                     className='fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4'
                 >
                     <div className='w-full max-w-sm border border-white/20 bg-neutral-950 p-7 text-white shadow-2xl'>
-                        <div className='mx-auto mb-4 relative h-14 w-14 overflow-hidden rounded-full border border-white/25 bg-black'>
+                        <div className='relative mx-auto mb-4 h-14 w-14 overflow-hidden rounded-full border border-white/25 bg-black'>
                             <Image
-                              src='/logo-carpe-diem.jpg'
-                              alt='Carpe Diem'
-                              fill
-                              className='object-cover'
+                                src='/logo-carpe-diem.jpg'
+                                alt='Carpe Diem'
+                                fill
+                                className='object-cover'
                             />
                         </div>
 
@@ -719,7 +762,7 @@ export default function AdminPage() {
                             Se quitará de forma permanente de la agenda. Esta acción no se puede deshacer.
                         </p>
 
-                        <div className='mt-5 border border-white/15 bg-black p-3.5 text-xs space-y-1'>
+                        <div className='mt-5 space-y-1 border border-white/15 bg-black p-3.5 text-xs'>
                             <p className='font-semibold text-white'>
                                 {pendingDelete.client_name}
                             </p>
@@ -730,18 +773,18 @@ export default function AdminPage() {
 
                         <div className='mt-6 flex gap-3'>
                             <button
-                              type="button"
-                              disabled={deletingId === pendingDelete.id}
-                              onClick={() => setPendingDelete(null)}
-                              className='flex-1 border border-white/30 py-3 text-xs font-semibold tracking-[0.18em] text-white uppercase transition hover:border-white hover:bg-white/10 disabled:opacity-50'
+                                type="button"
+                                disabled={deletingId === pendingDelete.id}
+                                onClick={() => setPendingDelete(null)}
+                                className='flex-1 border border-white/30 py-3 text-xs font-semibold tracking-[0.18em] text-white uppercase transition hover:border-white hover:bg-white/10 disabled:opacity-50'
                             >
                                 Cancelar
                             </button>
                             <button
-                              type="button"
-                              disabled={deletingId === pendingDelete.id}
-                              onClick={handleConfirmDelete}
-                              className='flex-1 bg-white py-3 text-xs font-semibold tracking-[0.18em] text-black uppercase transition hover:bg-neutral-200 disabled:opacity-50'
+                                type="button"
+                                disabled={deletingId === pendingDelete.id}
+                                onClick={handleConfirmDelete}
+                                className='flex-1 bg-white py-3 text-xs font-semibold tracking-[0.18em] text-black uppercase transition hover:bg-neutral-200 disabled:opacity-50'
                             >
                                 {deletingId === pendingDelete.id ? 'Eliminando...' : 'Sí, eliminar'}
                             </button>

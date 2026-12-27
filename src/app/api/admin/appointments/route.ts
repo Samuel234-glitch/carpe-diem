@@ -1,15 +1,9 @@
 import { NextResponse } from "next/server";
 import { getServiceSupabase } from "@/src/lib/supabase";
-
-function isAuthorized(request: Request) {
-    const adminPassword = process.env.ADMIN_PASSWORD;
-    if (!adminPassword) return false;
-    const provided = request.headers.get("x-admin-password");
-    return provided === adminPassword;
-}
+import { isAdminRequestAuthorized } from "@/src/lib/admin-auth";
 
 export async function GET(request: Request) {
-    if (!isAuthorized(request)) {
+    if (!(await isAdminRequestAuthorized(request))) {
         return NextResponse.json({ error: "Contraseña incorrecta." }, { status: 401 });
     }
 
@@ -58,7 +52,7 @@ export async function GET(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-    if (!isAuthorized(request)) {
+    if (!(await isAdminRequestAuthorized(request))) {
         return NextResponse.json({ error: "No autorizado." }, { status: 401 });
     }
 
@@ -89,7 +83,7 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-    if (!isAuthorized(request)) {
+    if (!(await isAdminRequestAuthorized(request))) {
         return NextResponse.json({ error: "No autorizado." }, { status: 401 });
     }
 

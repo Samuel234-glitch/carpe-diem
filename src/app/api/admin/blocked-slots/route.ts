@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { getServiceSupabase } from "@/src/lib/supabase";
-import { isAdminAuthenticated } from '@/src/lib/admin-auth';
+import { isAdminRequestAuthorized } from '@/src/lib/admin-auth';
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-    if (!(await isAdminAuthenticated(request))) {
+    if (!(await isAdminRequestAuthorized(request))) {
         return NextResponse.json({ error: "No autorizado." }, { status: 401 });
     }
 
@@ -32,7 +32,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    if (!(await isAdminAuthenticated(request))) {
+    if (!(await isAdminRequestAuthorized(request))) {
         return NextResponse.json({ error: "No autorizado." }, { status: 401 });
     }
 

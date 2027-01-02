@@ -13,13 +13,23 @@ export default function HomePage() {
 
 async function HomePageContent() {
     await connection();
-    const { data } = await supabase
+
+    const { data, error } = await supabase
         .from('services')
         .select('id, name, description, duration_minutes, price, active')
         .eq('active', true)
         .order('price', { ascending: true });
-    
-    const services: Service[] = data || [];
+
+    if (error) {
+        console.error('[HomePageContent] services error:', {
+            message: error.message,
+            code: error.code,
+            details: error.details,
+            hint: error.hint,
+        });
+    }
+
+    const services: Service[] = data ?? [];
 
     return <HomeClient initialServices={services} />;
 }
